@@ -10,7 +10,9 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +49,7 @@ import com.ashtonhardy.piratesfilmcove.data.model.WatchProgress
 import com.ashtonhardy.piratesfilmcove.data.repository.ContentRepository
 import com.ashtonhardy.piratesfilmcove.data.repository.WatchProgressStore
 import com.ashtonhardy.piratesfilmcove.data.server.DahmerMoviesExtractor
+import com.ashtonhardy.piratesfilmcove.data.server.EmbedExtractor
 import com.ashtonhardy.piratesfilmcove.data.server.CinejoyExtractor
 import com.ashtonhardy.piratesfilmcove.data.server.LordFlixExtractor
 import com.ashtonhardy.piratesfilmcove.data.server.MeowTvExtractor
@@ -85,8 +88,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * PlayerActivity — the on-device video player.
  *
- * This is the single activity that actually plays videos. It owns a fully
- * on-device extraction pipeline (no backend server, NO WebView at all):
+ * This is the single activity that actually plays videos. It owns an on-device
+ * extraction pipeline with a direct-HTTP race and a configured-server fallback:
  *
  * EVERY direct extractor is fired SIMULTANEOUSLY in a single all-servers
  * parallel race. Each extractor resolves a direct `.m3u8`/`.mp4` URL for the
@@ -96,7 +99,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * instant-failover candidates. When ExoPlayer rejects the head URL (the "acts
  * like it works then won't play" bug) the next queued candidate is popped
  * with zero re-extraction. Only when the whole queue is exhausted is the
- * race re-run once more as a last attempt.
+ * race re-run once more as a last attempt. If direct extractors find nothing,
+ * the configured embed-server list is tried using short-lived off-screen
+ * WebViews; playback itself always uses ExoPlayer.
  *
  * The available direct extractors include (all pure HTTP): VidStorm, VidSrc,
  * VidSrcMe, VidSrcPro, VidSrcNet, VidLink, VixSrc, NoTorrent (Stremio),
@@ -114,9 +119,8 @@ class PlayerActivity : ComponentActivity() {
     companion object {
         private const val TAG = "PlayerActivity"
 
-        // Single extraction stage now that there is no WebView pipeline:
-        // every direct extractor races in parallel from STAGE_RACE. There is
-        // no embed / LookMovie / OkHttp fallback stage anymore.
+        // Direct extractors race in parallel from STAGE_RACE. If none resolve,
+        // the configured embed-server list is tried as a final fallback.
         const val STAGE_RACE = 0
         // Kept for source compatibility with any code that still names the
         // old stage constants; all collapse to the race.
@@ -555,11 +559,21 @@ fun PlayerScreen(
     // --- Loop control ------------------------------------------------ //
     // attempt is the LaunchedEffect key; bumping it re-runs extraction.
     var attempt by remember { mutableStateOf(0) }
-    // In the no-WebView pipeline there is a single extraction lane: the
-    // all-servers parallel race. startStage is always STAGE_VIDSTORM (0)
-    // — every direct extractor fires at once and candidates are ranked
-    // English-first. Bumping `attempt` re-runs that same race (with any
-    // dead providers moved into excludedRaceProviders so they're skipped).
+    val challengeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            error = null
+            isLoading = true
+            attempt++
+        } else {
+            isLoading = false
+            error = "Verification was canceled. Retry to search for another source."
+        }
+    }
+    // Direct extractors race together first. If they find nothing, the
+    // configured embed-server fallback is tried. Bumping `attempt` re-runs
+    // the resolution flow with known-dead direct providers excluded.
     var startStage by remember { mutableStateOf(0) }
     // Tracks the stage that delivered the current streamUrl so an ExoPlayer
     // playback error can pop the next candidate (or re-run the race).
@@ -1381,7 +1395,59 @@ fun PlayerScreen(
                 return@LaunchedEffect
             } else {
                 candidateQueue = emptyList()
-                Log.w("Player", "All direct extractors yielded nothing on first race; a second race attempt follows if needed.")
+                Log.w("Player", "Direct extractors found no stream; trying configured embed servers.")
+                if (activity != null) {
+                    infoMessage = "Checking additional servers\u2026"
+                    val embedResult = withTimeoutOrNull(75_000L) {
+                        EmbedExtractor.extractFromProviders(
+                            context = activity,
+                            contentType = contentType,
+                            tmdbId = tmdbId,
+                            season = currentSeason,
+                            episode = currentEpisode,
+                            maxProviders = 16
+                        )
+                    }
+                    when (embedResult) {
+                        is EmbedExtractor.Result.Stream -> {
+                            val winner = DirectWinner(
+                                embedResult.url,
+                                embedResult.headers,
+                                embedResult.providerName.ifBlank { "Configured server" }
+                            )
+                            val candidate = RankedCandidate(
+                                winner,
+                                isEnglishStream(winner, contentType)
+                            )
+                            currentCandidate = candidate
+                            candidateQueue = emptyList()
+                            streamUrl = winner.url
+                            streamHeaders = winner.headers.ifEmpty {
+                                mapOf("User-Agent" to DEFAULT_UA)
+                            }
+                            deliveringServerName = winner.providerName
+                            isLoading = false
+                            return@LaunchedEffect
+                        }
+                        is EmbedExtractor.Result.Challenge -> {
+                            infoMessage = "Complete verification to continue\u2026"
+                            challengeLauncher.launch(
+                                VerificationActivity.newIntent(
+                                    localContext,
+                                    embedResult.challengeUrl,
+                                    embedResult.embedUrl
+                                )
+                            )
+                            return@LaunchedEffect
+                        }
+                        is EmbedExtractor.Result.Error,
+                        EmbedExtractor.Result.NotFound,
+                        null -> Log.w(
+                            "Player",
+                            "Configured embed servers found no playable stream for S$currentSeason E$currentEpisode."
+                        )
+                    }
+                }
             }
         }
 

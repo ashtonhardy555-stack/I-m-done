@@ -144,6 +144,9 @@ class EmbedExtractor private constructor(
          *
          * The id of the provider that delivered the stream is recorded on the
          * returned [Result.Stream] so the UI can show which server worked.
+         *
+         * @param maxProviders cap on the number of configured servers to try
+         *        during this fallback pass.
          */
         suspend fun extractFromProviders(
             context: Context,
@@ -151,7 +154,8 @@ class EmbedExtractor private constructor(
             tmdbId: Int,
             season: Int = 1,
             episode: Int = 1,
-            onChallengeNeeded: (() -> Unit)? = null
+            onChallengeNeeded: (() -> Unit)? = null,
+            maxProviders: Int = 16
         ): Result {
             // Load the auto-updating, health-ordered server list.
             ServerManager.initialize(context)
@@ -161,6 +165,11 @@ class EmbedExtractor private constructor(
                 ServerManager.initialize(context, forceRefresh = true)
             }
             val list = ServerManager.getOrderedServers()
+                .filterNot { provider ->
+                    provider.movieUrlTemplate.contains("{imdbId}") ||
+                        provider.tvUrlTemplate.contains("{imdbId}")
+                }
+                .take(maxProviders.coerceAtLeast(0))
             if (list.isEmpty()) {
                 return Result.Error("No stream servers available.")
             }

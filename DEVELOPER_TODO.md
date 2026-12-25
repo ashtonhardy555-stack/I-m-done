@@ -33,13 +33,13 @@ MainActivity ──▶ HomeScreen / Browse / Search ──▶ PlayerActivity (Co
                                     ┌─────────────────────────────────┐
                                     │  PlayerScreen (PlayerActivity)  │
                                     │  1. engine-first gate (LookMovie)│
-                                    │  2. ALL-SERVERS PARALLEL RACE    │
-                                    │  3. PRE-PLAY VERIFICATION        │
-                                    │  4. RANK + play best             │
-                                    │  5. candidateQueue failover      │
+                                    │  2. ALL-DIRECT-SERVERS RACE      │
+                                    │  3. RANK + candidateQueue         │
+                                    │  4. CONFIGURED EMBED FALLBACK     │
+                                    │  5. ExoPlayer failover             │
                                     └─────────────────────────────────┘
                                                      │
-                       data/server/*Extractor.kt (26 extractors, all parallel)
+                       data/server/*Extractor.kt (direct race + embed fallback)
                                                      │
                        data/cache/StreamAvailabilityCache.kt (per-title memory)
 ```
@@ -59,6 +59,12 @@ Key files:
 Every extractor is fired **simultaneously** with `async { safe { tryX() } }`.
 `safe()` swallows all exceptions (including cancellation) and returns `null`,
 so a hung extractor can never crash the scope or discard results.
+
+If the direct extractors return no candidates, `EmbedExtractor` tries up to 16
+enabled servers from the auto-updating `working-servers.json`, in health order
+and four at a time. It uses the requested TMDB id, season, and episode. A
+human-verification challenge is handed to `VerificationActivity`; successful
+verification retries extraction with the resulting WebView cookies.
 
 - `RACE_FIRST_RESULT_TIMEOUT_MS = 7_000L` — how long we wait for the **first**
   candidate before giving up on the race.
