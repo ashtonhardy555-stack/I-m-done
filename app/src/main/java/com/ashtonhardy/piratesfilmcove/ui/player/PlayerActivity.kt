@@ -591,6 +591,7 @@ fun PlayerScreen(
     // we re-run the all-servers race once more.
     // Each entry is an immutable snapshot so it survives recomposition.
     var candidateQueue by remember { mutableStateOf<List<RankedCandidate>>(emptyList()) }
+    var currentCandidate by remember { mutableStateOf<RankedCandidate?>(null) }
 
     // --- Server picker ------------------------------------------------ //
     // The user can choose a specific server ("Auto" = let ServerManager order).
@@ -601,6 +602,7 @@ fun PlayerScreen(
     val availableServers = remember { mutableStateOf<List<ServerConfig>>(emptyList()) }
     var selectedServerId by remember { mutableStateOf<String?>(null) }
     var showServerPicker by remember { mutableStateOf(false) }
+    var showSourcePicker by remember { mutableStateOf(false) }
     // The name of the server that actually delivered the current stream.
     var deliveringServerName by remember { mutableStateOf<String?>(null) }
 
@@ -732,7 +734,10 @@ fun PlayerScreen(
             // We also kick a background pre-resolve here so the engine keeps
             // working ahead for the next title while the race (if needed)
             // runs.
-            if (start <= PlayerActivity.STAGE_VIDSRC && "LookMovie" !in excluded) {
+            if (start <= PlayerActivity.STAGE_VIDSRC &&
+                ServerManager.getSelectedServer() == null &&
+                "LookMovie" !in excluded
+            ) {
                 runCatching {
                     val engine = KodiEngine.get()
                     val req = KodiEngine.ResolveRequest(
@@ -750,6 +755,15 @@ fun PlayerScreen(
                     if (resolved != null) {
                         Log.i("Player", "\u26a1 Engine-first hit: ${resolved.providerName} (fromCache=${resolved.fromCache}) \u2192 ${resolved.url}")
                         candidateQueue = emptyList()
+                        val engineWinner = DirectWinner(
+                            resolved.url,
+                            resolved.headers.ifEmpty { mapOf("User-Agent" to DEFAULT_UA) },
+                            resolved.providerName
+                        )
+                        currentCandidate = RankedCandidate(
+                            engineWinner,
+                            isEnglishStream(engineWinner, contentType)
+                        )
                         streamUrl = resolved.url
                         streamHeaders = resolved.headers.ifEmpty {
                             mapOf("User-Agent" to DEFAULT_UA)
@@ -1340,7 +1354,13 @@ fun PlayerScreen(
             val ranked = raceCandidates
                 .map { RankedCandidate(it, isEnglishStream(it, contentType)) }
                 .sortedWith(
-                    compareByDescending<RankedCandidate> {
+                    compareByDescending<RankedCandidate> { candidate ->
+                        val selectedName = ServerManager.getSelectedServer()?.name
+                        selectedName != null && providerNamesMatch(
+                            candidate.winner.providerName,
+                            selectedName
+                        )
+                    }.thenByDescending<RankedCandidate> {
                         it.winner.providerName.contains("LookMovie", ignoreCase = true)
                     }.thenByDescending { it.english }
                      .thenByDescending { providerReliability(it.winner.providerName) }
@@ -1350,6 +1370,7 @@ fun PlayerScreen(
                 val best = ranked.first()
                 val rest = ranked.drop(1)
                 candidateQueue = rest
+                currentCandidate = best
                 Log.i("Player", "🏁 Direct-API winner: ${best.winner.providerName} (english=${best.english}, ${rest.size} backup candidates queued)")
                 streamUrl = best.winner.url
                 streamHeaders = best.winner.headers.ifEmpty {
@@ -1416,6 +1437,11 @@ fun PlayerScreen(
                     progressBackdropPath = backdropUrl?.let { extractTmdbPath(it) },
                     onPlayingChange = { playing -> isPlaying = playing },
                     onPlaybackStart = { },
+                    onSourceStarted = { startedProvider ->
+                        serverIdForProviderName(startedProvider)?.let { id ->
+                            ServerManager.markServerSuccess(id)
+                        }
+                    },
                     onEpisodeEnded = {
                         // ── Next-episode auto-play (TV shows only) ────────── //
                         // Fired by ExoPlayerView when playback reaches
@@ -1470,6 +1496,8 @@ fun PlayerScreen(
                             excludedRaceProviders = emptySet()
                             raceFallbackUsed = false
                             candidateQueue = emptyList()
+                            currentCandidate = null
+                            showSourcePicker = false
                             attempt = 0
                             startStage = PlayerActivity.STAGE_VIDSTORM
                             isLoading = true
@@ -1528,6 +1556,9 @@ fun PlayerScreen(
                                 episode = currentEpisode,
                                 provider = fp
                             )
+                            serverIdForProviderName(fp)?.let { id ->
+                                ServerManager.markServerDead(id)
+                            }
                         }
 
                         // ── Candidate-queue pop FIRST (no re-extraction) ──
@@ -1569,6 +1600,7 @@ fun PlayerScreen(
                             streamHeaders = nextCandidate.winner.headers
                                 .ifEmpty { mapOf("User-Agent" to DEFAULT_UA) }
                             deliveringServerName = nextCandidate.winner.providerName
+                            currentCandidate = nextCandidate
                             currentStage = PlayerActivity.STAGE_VIDSTORM
                             // NOTE: we deliberately do NOT increment `attempt`
                             // here. Incrementing attempt would re-run the
@@ -1675,6 +1707,9 @@ fun PlayerScreen(
                     ServerManager.resetHealth()
                     streamUrl = null
                     deliveringServerName = null
+                    candidateQueue = emptyList()
+                    currentCandidate = null
+                    showSourcePicker = false
                     error = null
                     infoMessage = null
                     // ── Server-selection ──
@@ -1689,6 +1724,29 @@ fun PlayerScreen(
                     startStage = PlayerActivity.STAGE_VIDSTORM
                     isLoading = true
                     attempt++
+                }
+            )
+            SourcePickerOverlay(
+                candidates = (listOfNotNull(currentCandidate) + candidateQueue)
+                    .distinctBy { it.winner.url },
+                currentUrl = streamUrl,
+                expanded = showSourcePicker,
+                onExpandChange = { showSourcePicker = it },
+                onSelect = { chosen ->
+                    if (chosen.winner.url != streamUrl) {
+                        val old = currentCandidate
+                        candidateQueue = (
+                            candidateQueue.filter { it.winner.url != chosen.winner.url } +
+                                listOfNotNull(old).filter { it.winner.url != chosen.winner.url }
+                            ).distinctBy { it.winner.url }
+                        currentCandidate = chosen
+                        streamUrl = chosen.winner.url
+                        streamHeaders = chosen.winner.headers.ifEmpty {
+                            mapOf("User-Agent" to DEFAULT_UA)
+                        }
+                        deliveringServerName = chosen.winner.providerName
+                        showSourcePicker = false
+                    }
                 }
             )
         }
@@ -1878,6 +1936,68 @@ private fun ServerPickerOverlay(
                         )
                     }
                 }
+
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourcePickerOverlay(
+    candidates: List<RankedCandidate>,
+    currentUrl: String?,
+    expanded: Boolean,
+    onExpandChange: (Boolean) -> Unit,
+    onSelect: (RankedCandidate) -> Unit
+) {
+    if (candidates.isEmpty()) return
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 8.dp),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Box {
+            TextButton(
+                onClick = { onExpandChange(!expanded) },
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Text(
+                    text = "\u25a7 Sources (${candidates.size})",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .background(Color(0xCC000000), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { onExpandChange(false) }
+            ) {
+                candidates.forEach { candidate ->
+                    val isCurrent = candidate.winner.url == currentUrl
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(
+                                    text = candidate.winner.providerName +
+                                        if (isCurrent) "  (playing)" else ""
+                                )
+                                Text(
+                                    text = if (candidate.english) "English \u2022 Ready" else "Language unknown \u2022 Ready",
+                                    fontSize = 10.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                        },
+                        onClick = {
+                            onExpandChange(false)
+                            if (!isCurrent) onSelect(candidate)
+                        }
+                    )
+                }
             }
         }
     }
@@ -2048,7 +2168,8 @@ private fun ExoPlayerView(
     // Fired the instant ExoPlayer reaches STATE_READY (the first frame of the
     // selected show/movie renders) — used to stop all ads so nothing ever
     // overlays playing video.
-    onPlaybackStart: () -> Unit = {}
+    onPlaybackStart: () -> Unit = {},
+    onSourceStarted: (String) -> Unit = {}
 ) {
     var player: ExoPlayer? by remember { mutableStateOf(null) }
     var trackSelector: DefaultTrackSelector? by remember { mutableStateOf(null) }
@@ -2096,6 +2217,7 @@ private fun ExoPlayerView(
     // Logs the PLAYED event to GitHub exactly once per source (the first time
     // the player reports it is really playing). Reset whenever the URL changes.
     val playedLogged = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val sourceStartedLogged = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
 
     // Capture the error callback in a lambda we can invoke from the
     // AndroidView factory (which runs outside of the Composition).
@@ -2110,6 +2232,7 @@ private fun ExoPlayerView(
     // Fired the instant playback reaches STATE_READY so the parent can stop
     // all ads (no ad ever overlays the playing video).
     val playbackStartHandler = rememberUpdatedState(onPlaybackStart)
+    val sourceStartedHandler = rememberUpdatedState(onSourceStarted)
 
     // ── Periodic watch-progress saver ─────────────────────────────── //
     // While the player is alive and actively playing, poll its position every
@@ -2166,6 +2289,7 @@ private fun ExoPlayerView(
         // before the Cinejoy dead-segment guard is allowed to keep it alive.
         hasStartedPlaying.set(false)
         playedLogged.set(false)
+        sourceStartedLogged.set(false)
         availableQualities = emptyList()
         selectedQuality = "Auto"
     }
@@ -2313,6 +2437,9 @@ private fun ExoPlayerView(
                                     // and guarantees the manual-launch ad is
                                     // never shown on top of playing content.
                                     playbackStartHandler.value.invoke()
+                                    if (sourceStartedLogged.compareAndSet(false, true)) {
+                                        sourceStartedHandler.value.invoke(providerNameState.value)
+                                    }
                                     // Playback successfully started → reset the
                                     // transient retry counter so a later stall
                                     // gets a fresh allowance of retries.
@@ -2705,6 +2832,45 @@ private data class DirectWinner(
     val providerName: String
 )
 
+/** Matches race provider labels against names in the remote server list. */
+private fun providerNamesMatch(providerName: String, serverName: String): Boolean {
+    val providerBase = providerName
+        .substringBefore("·")
+        .substringBefore(" ")
+        .trim()
+        .lowercase()
+    val serverBase = serverName
+        .substringBefore("·")
+        .substringBefore(" ")
+        .trim()
+        .lowercase()
+    if (providerBase.isEmpty() || serverBase.isEmpty()) return false
+    val providerAlias = providerBase
+        .replace(".", "")
+        .replace("-", "")
+        .replace("_", "")
+    val serverAlias = serverBase
+        .replace(".", "")
+        .replace("-", "")
+        .replace("_", "")
+    if (providerAlias == "twoembed" && serverAlias.startsWith("2embed")) return true
+    if (serverAlias == "twoembed" && providerAlias.startsWith("2embed")) return true
+    if (providerAlias.startsWith("vidsrc") && serverAlias.startsWith("vidsrc")) return true
+    if (providerAlias.startsWith("vidstorm") && serverAlias.startsWith("vidstorm")) return true
+    if (providerAlias.startsWith("lookmovie") && serverAlias.startsWith("lookmovie")) return true
+    return providerBase == serverBase ||
+        providerBase.startsWith(serverBase) ||
+        serverBase.startsWith(providerBase)
+}
+
+/** Resolves a live provider label to the persistent ServerManager id. */
+private fun serverIdForProviderName(providerName: String): String? {
+    val server = ServerManager.allServers().firstOrNull {
+        providerNamesMatch(providerName, it.name)
+    } ?: return null
+    return server.id
+}
+
 /**
  * Map a deliveringServerName to the race-provider key used for exclusion.
  *
@@ -2973,8 +3139,8 @@ private fun populateQualities(
             // Build a label: "1080p" or "1080p (5.2 Mbps)"
             val label = if (h > 0) {
                 if (bitrate > 0) {
-                    "$h p (${String.format("%.1f", bitrate / 1_000_000.0)} Mbps)"
-                } else "$h p"
+                    "${h}p (${String.format("%.1f", bitrate / 1_000_000.0)} Mbps)"
+                } else "${h}p"
             } else {
                 if (bitrate > 0) "Unknown (${String.format("%.1f", bitrate / 1_000_000.0)} Mbps)"
                 else "Track $ti"
@@ -2984,12 +3150,21 @@ private fun populateQualities(
     }
     // Sort by resolution descending (highest quality first).
     result.sortByDescending { it.height }
-    if (result.isNotEmpty()) onResult(result)
+    val unique = result
+        .groupBy { if (it.height > 0) it.height else -it.trackIndex }
+        .map { (_, variants) ->
+            variants.maxWithOrNull(
+                compareBy<TrackInfo> { it.bitrate }.thenBy { it.trackIndex }
+            ) ?: variants.first()
+        }
+        .sortedByDescending { it.height }
+    if (unique.isNotEmpty()) onResult(unique)
 }
 
 /** Resets track selection to adaptive (auto) — ExoPlayer picks the best stream. */
 private fun applyAutoQuality(selector: DefaultTrackSelector) {
     selector.parameters = DefaultTrackSelector.ParametersBuilder(selector.context!!)
+        .setPreferredAudioLanguage("en")
         .build()
 }
 
@@ -2998,6 +3173,7 @@ private fun applyQuality(selector: DefaultTrackSelector, info: TrackInfo) {
     selector.parameters = DefaultTrackSelector.ParametersBuilder(selector.context!!)
         .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
         .setForceHighestSupportedBitrate(true)
+        .setPreferredAudioLanguage("en")
         .setOverrideForType(
             TrackSelectionOverride(info.mediaTrackGroup, info.trackIndex)
         )
