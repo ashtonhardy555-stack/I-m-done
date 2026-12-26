@@ -46,7 +46,11 @@ data class ServerConfig(
 
     /** Builds a URL for the given content type. */
     fun urlFor(contentType: String, tmdbId: Int, season: Int, episode: Int): String =
-        if (contentType == "tv") tvUrl(tmdbId, season, episode) else movieUrl(tmdbId)
+        if (contentType.trim().equals("tv", ignoreCase = true)) {
+            tvUrl(tmdbId, season, episode)
+        } else {
+            movieUrl(tmdbId)
+        }
 
     private fun buildUrl(
         template: String,
