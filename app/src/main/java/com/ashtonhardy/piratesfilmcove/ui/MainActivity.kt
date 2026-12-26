@@ -5,6 +5,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -120,6 +122,21 @@ class MainActivity : ComponentActivity() {
 private fun AppRoot() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val dims = responsiveDims()
+    val personalVideoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (exception: SecurityException) {
+                android.util.Log.w("MainActivity", "Could not persist access to selected video URI", exception)
+            }
+            context.startActivity(PlayerActivity.newLocalVideoIntent(context, uri))
+        }
+    }
     var currentTab by remember { mutableStateOf(Tab.Home) }
     var showSearch by remember { mutableStateOf(false) }
     var selectedMovie by remember { mutableStateOf<TmdbItem?>(null) }
@@ -389,7 +406,8 @@ private fun AppRoot() {
                         currentTab = currentTab,
                         onItemClick = onItemClick,
                         onSearchWithGenre = onSearchWithGenre,
-                        onResume = onResume
+                        onResume = onResume,
+                        onPlayPersonalVideo = { personalVideoPicker.launch(arrayOf("video/*")) }
                     )
                 }
             }
@@ -432,7 +450,8 @@ private fun AppRoot() {
                 currentTab = currentTab,
                 onItemClick = onItemClick,
                 onSearchWithGenre = onSearchWithGenre,
-                onResume = onResume
+                onResume = onResume,
+                onPlayPersonalVideo = { personalVideoPicker.launch(arrayOf("video/*")) }
             )
             NetflixTopBar(
                 currentTab = currentTab,
@@ -449,7 +468,8 @@ private fun NetflixScreenSwitch(
     currentTab: Tab,
     onItemClick: (TmdbItem) -> Unit,
     onSearchWithGenre: (String) -> Unit,
-    onResume: (TmdbItem, Long, Int, Int) -> Unit
+    onResume: (TmdbItem, Long, Int, Int) -> Unit,
+    onPlayPersonalVideo: () -> Unit
 ) {
     AnimatedContent(
         targetState = currentTab,
@@ -462,7 +482,8 @@ private fun NetflixScreenSwitch(
             Tab.Home -> HomeScreen(
                 onItemClick = onItemClick,
                 onSearchWithGenre = onSearchWithGenre,
-                onResume = onResume
+                onResume = onResume,
+                onPlayPersonalVideo = onPlayPersonalVideo
             )
             Tab.Movies -> MoviesScreen(onItemClick = onItemClick)
             Tab.TV -> TvScreen(onItemClick = onItemClick)

@@ -51,9 +51,15 @@
         <!-- Fullscreen player activity -->
         <activity
             android:name=".ui.player.PlayerActivity"
-            android:exported="false"
+            android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
-            android:theme="@style/Theme.Netflix.Player" />
+            android:theme="@style/Theme.Netflix.Player">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
 
         <!-- In-app Verification WebView -->
         <activity
