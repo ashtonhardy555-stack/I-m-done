@@ -317,6 +317,32 @@ class KodiEngine private constructor(private val context: Context) {
         novaStreamAddon
     )
 
+    data class PickerProvider(val id: String, val name: String)
+
+    /** Providers this engine can resolve, so the player can expose them in its picker. */
+    fun pickerProviders(): List<PickerProvider> = addons.map { addon ->
+        PickerProvider(addon.id, providerDisplayName(addon.id))
+    }
+
+    fun providerNameForId(id: String): String? =
+        addons.firstOrNull { it.id == id }?.let { providerDisplayName(it.id) }
+
+    private fun providerDisplayName(id: String): String = when (id) {
+        "lookmovietomb" -> "LookMovie"
+        "meowtv" -> "MeowTV"
+        "vidfast" -> "VidFast"
+        "vidlink" -> "VidLink"
+        "kisskh" -> "KissKH"
+        "vidup" -> "VidUp"
+        "vidcore" -> "VidCore"
+        "cinejoy" -> "Cinejoy"
+        "smashstreams" -> "SmashStreams"
+        "nuviostreams" -> "NuvioStreams"
+        "annascinema" -> "AnnasCinema"
+        "novastream" -> "NovaStream"
+        else -> id
+    }
+
     // \u2500\u2500 scope \u2500\u2500
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cache = StreamCache.get()

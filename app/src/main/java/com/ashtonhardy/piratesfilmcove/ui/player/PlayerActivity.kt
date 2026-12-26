@@ -613,7 +613,7 @@ fun PlayerScreen(
     LaunchedEffect(Unit) {
         ServerManager.initialize(localContext)
     }
-    val availableServers = remember { mutableStateOf<List<ServerConfig>>(emptyList()) }
+    val availableServers = remember { mutableStateOf<List<ServerPickerOption>>(emptyList()) }
     var selectedServerId by remember { mutableStateOf<String?>(null) }
     var showServerPicker by remember { mutableStateOf(false) }
     var showSourcePicker by remember { mutableStateOf(false) }
@@ -632,7 +632,42 @@ fun PlayerScreen(
     LaunchedEffect(showServerPicker) {
         if (showServerPicker) {
             ServerManager.initialize(localContext)
-            availableServers.value = ServerManager.allServers()
+            val configuredServers = ServerManager.allServers()
+            val configuredProviderKeys = configuredServers
+                .map { pickerProviderKey(it.name) }
+                .toSet()
+            val kodiProviders = KodiEngine.get().pickerProviders()
+                .filterNot { provider ->
+                    pickerProviderKey(provider.name) in configuredProviderKeys
+                }
+                .map { provider ->
+                    ServerPickerOption(
+                        id = "$KODI_PROVIDER_ID_PREFIX${provider.id}",
+                        name = provider.name,
+                        reliability = 0,
+                        sourceLabel = "Kodi engine"
+                    )
+                }
+            val knownProviderKeys = configuredProviderKeys +
+                kodiProviders.map { pickerProviderKey(it.name) }
+            val builtInProviders = DIRECT_EXTRACTOR_PICKER_PROVIDERS
+                .filterNot { pickerProviderKey(it.name) in knownProviderKeys }
+                .map { provider ->
+                    ServerPickerOption(
+                        id = "$DIRECT_PROVIDER_ID_PREFIX${provider.id}",
+                        name = provider.name,
+                        reliability = 0,
+                        sourceLabel = "Built-in extractor"
+                    )
+                }
+            availableServers.value = configuredServers.map { server ->
+                ServerPickerOption(
+                    id = server.id,
+                    name = server.name,
+                    reliability = server.reliability,
+                    sourceLabel = if (server.cloudflare) "Cloudflare" else "Direct"
+                )
+            } + kodiProviders + builtInProviders
             selectedServerId = ServerManager.getSelectedServerId()
         }
     }
@@ -749,7 +784,7 @@ fun PlayerScreen(
             // working ahead for the next title while the race (if needed)
             // runs.
             if (start <= PlayerActivity.STAGE_VIDSRC &&
-                ServerManager.getSelectedServer() == null &&
+                selectedProviderName() == null &&
                 "LookMovie" !in excluded
             ) {
                 runCatching {
@@ -1369,7 +1404,7 @@ fun PlayerScreen(
                 .map { RankedCandidate(it, isEnglishStream(it, contentType)) }
                 .sortedWith(
                     compareByDescending<RankedCandidate> { candidate ->
-                        val selectedName = ServerManager.getSelectedServer()?.name
+                        val selectedName = selectedProviderName()
                         selectedName != null && providerNamesMatch(
                             candidate.winner.providerName,
                             selectedName
@@ -1943,7 +1978,7 @@ private const val SEEK_INDICATOR_TIMEOUT_MS = 2500L
  */
 @Composable
 private fun ServerPickerOverlay(
-    servers: List<ServerConfig>,
+    servers: List<ServerPickerOption>,
     selectedServerId: String?,
     deliveringServerName: String?,
     expanded: Boolean,
@@ -1993,7 +2028,7 @@ private fun ServerPickerOverlay(
                                 Column {
                                     Text(server.pickerLabel)
                                     Text(
-                                        text = if (server.cloudflare) "Cloudflare" else "Direct",
+                                        text = server.sourceLabel,
                                         fontSize = 10.sp,
                                         color = Color.Gray
                                     )
@@ -2898,6 +2933,76 @@ private data class DirectWinner(
     val headers: Map<String, String>,
     val providerName: String
 )
+
+private const val KODI_PROVIDER_ID_PREFIX = "kodi:"
+private const val DIRECT_PROVIDER_ID_PREFIX = "extractor:"
+
+private data class PickerProvider(val id: String, val name: String)
+
+private val DIRECT_EXTRACTOR_PICKER_PROVIDERS = listOf(
+    PickerProvider("vidstorm", "VidStorm"),
+    PickerProvider("vidsrc", "VidSrc"),
+    PickerProvider("vidsrcnet", "VidSrcNet"),
+    PickerProvider("vidlink", "VidLink"),
+    PickerProvider("vixsrc", "VixSrc"),
+    PickerProvider("notorrent", "NoTorrent"),
+    PickerProvider("smashstreams", "SmashStreams"),
+    PickerProvider("nuviostreams", "NuvioStreams"),
+    PickerProvider("annascinema", "AnnasCinema"),
+    PickerProvider("novastream", "NovaStream"),
+    PickerProvider("meowtv", "MeowTV"),
+    PickerProvider("kisskh", "KissKH"),
+    PickerProvider("vidsync", "VidSync"),
+    PickerProvider("videasy", "Videasy"),
+    PickerProvider("lordflix", "LordFlix"),
+    PickerProvider("dahmermovies", "DahmerMovies"),
+    PickerProvider("twoembed", "TwoEmbed"),
+    PickerProvider("vidsrcme", "VidSrcMe"),
+    PickerProvider("superembed", "SuperEmbed"),
+    PickerProvider("vidsrcpro", "VidSrcPro"),
+    PickerProvider("lookmovie", "LookMovie"),
+    PickerProvider("cinejoy", "Cinejoy"),
+    PickerProvider("vidfast", "VidFast"),
+    PickerProvider("vidup", "VidUp"),
+    PickerProvider("vidcore", "VidCore")
+)
+
+private data class ServerPickerOption(
+    val id: String,
+    val name: String,
+    val reliability: Int,
+    val sourceLabel: String
+) {
+    val pickerLabel: String
+        get() = if (reliability > 0) "$name ($reliability%)" else name
+}
+
+private fun pickerProviderKey(name: String): String {
+    val key = name
+        .substringBefore("·")
+        .substringBefore(" (")
+        .substringBefore(".")
+        .trim()
+        .lowercase()
+        .filter { it.isLetterOrDigit() }
+    return if (key == "2embed") "twoembed" else key
+}
+
+private fun selectedProviderName(): String? {
+    ServerManager.getSelectedServer()?.let { return it.name }
+    val selectedId = ServerManager.getSelectedServerId() ?: return null
+    return when {
+        selectedId.startsWith(KODI_PROVIDER_ID_PREFIX) ->
+            KodiEngine.get().providerNameForId(
+                selectedId.removePrefix(KODI_PROVIDER_ID_PREFIX)
+            )
+        selectedId.startsWith(DIRECT_PROVIDER_ID_PREFIX) ->
+            DIRECT_EXTRACTOR_PICKER_PROVIDERS.firstOrNull {
+                it.id == selectedId.removePrefix(DIRECT_PROVIDER_ID_PREFIX)
+            }?.name
+        else -> null
+    }
+}
 
 /** Matches race provider labels against names in the remote server list. */
 private fun providerNamesMatch(providerName: String, serverName: String): Boolean {
