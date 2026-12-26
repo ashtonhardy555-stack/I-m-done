@@ -1755,10 +1755,9 @@ fun PlayerScreen(
             }
         }
 
-        // ── Server picker overlay — only while the video is PAUSED ── //
-        // The stream selector must not clutter active playback; it only
-        // appears when the user pauses the video (TV shows & movies alike).
-        if (isPaused) {
+        // Keep server selection reachable while loading or after a failure,
+        // so the user can switch sources even when no stream is playing.
+        if (isPaused || isLoading || error != null) {
             ServerPickerOverlay(
                 servers = availableServers.value,
                 selectedServerId = selectedServerId,
@@ -1792,29 +1791,31 @@ fun PlayerScreen(
                     attempt++
                 }
             )
-            SourcePickerOverlay(
-                candidates = (listOfNotNull(currentCandidate) + candidateQueue)
-                    .distinctBy { it.winner.url },
-                currentUrl = streamUrl,
-                expanded = showSourcePicker,
-                onExpandChange = { showSourcePicker = it },
-                onSelect = { chosen ->
-                    if (chosen.winner.url != streamUrl) {
-                        val old = currentCandidate
-                        candidateQueue = (
-                            candidateQueue.filter { it.winner.url != chosen.winner.url } +
-                                listOfNotNull(old).filter { it.winner.url != chosen.winner.url }
-                            ).distinctBy { it.winner.url }
-                        currentCandidate = chosen
-                        streamUrl = chosen.winner.url
-                        streamHeaders = chosen.winner.headers.ifEmpty {
-                            mapOf("User-Agent" to DEFAULT_UA)
+            if (isPaused) {
+                SourcePickerOverlay(
+                    candidates = (listOfNotNull(currentCandidate) + candidateQueue)
+                        .distinctBy { it.winner.url },
+                    currentUrl = streamUrl,
+                    expanded = showSourcePicker,
+                    onExpandChange = { showSourcePicker = it },
+                    onSelect = { chosen ->
+                        if (chosen.winner.url != streamUrl) {
+                            val old = currentCandidate
+                            candidateQueue = (
+                                candidateQueue.filter { it.winner.url != chosen.winner.url } +
+                                    listOfNotNull(old).filter { it.winner.url != chosen.winner.url }
+                                ).distinctBy { it.winner.url }
+                            currentCandidate = chosen
+                            streamUrl = chosen.winner.url
+                            streamHeaders = chosen.winner.headers.ifEmpty {
+                                mapOf("User-Agent" to DEFAULT_UA)
+                            }
+                            deliveringServerName = chosen.winner.providerName
+                            showSourcePicker = false
                         }
-                        deliveringServerName = chosen.winner.providerName
-                        showSourcePicker = false
                     }
-                }
-            )
+                )
+            }
         }
     }
 }
