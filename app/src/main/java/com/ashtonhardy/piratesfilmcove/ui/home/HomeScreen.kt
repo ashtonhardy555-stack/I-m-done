@@ -24,8 +24,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.Button
-import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -82,7 +80,6 @@ private val GENRE_CHIPS = listOf(
 fun HomeScreen(
     onItemClick: (TmdbItem) -> Unit,
     onSearchWithGenre: (String) -> Unit = {},
-    onPlayPersonalVideo: () -> Unit = {},
     // Resume callback: (item, positionMs, season, episode). The season +
     // episode come straight from the stored WatchProgress record so a TV
     // Continue Watching card re-opens the EXACT episode the user was on
@@ -138,15 +135,6 @@ fun HomeScreen(
             .focusGroup()
             .padding(top = dims.safeAreaTop)
     ) {
-        item {
-            Button(
-                onClick = onPlayPersonalVideo,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                Icon(Icons.Default.VideoLibrary, contentDescription = null)
-                Text("Play personal video", modifier = Modifier.padding(start = 8.dp))
-            }
-        }
         item {
             HeroBanner(
                 items = heroItems,

@@ -36,7 +36,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -211,14 +210,6 @@ class PlayerActivity : ComponentActivity() {
             putExtra("IS_AUTOPLAY", isAutoPlay)
         }
 
-        fun newLocalVideoIntent(context: Context, uri: Uri): Intent =
-            Intent(context, PlayerActivity::class.java).apply {
-                data = uri
-                putExtra("LOCAL_VIDEO_URI", uri.toString())
-                putExtra("TITLE", "Personal video")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-
         // ── Active-player bridge for Android TV remote controls ──────────── //
         // The ExoPlayer instance is created inside the ExoPlayerView composable
         // (a remembered state) and is not directly reachable from the Activity.
@@ -286,12 +277,9 @@ class PlayerActivity : ComponentActivity() {
             ).also { it.acquire(4 * 60 * 60 * 1000L) } // 4h ceiling; released on destroy
         }
 
-        val localVideoUri = intent.getStringExtra("LOCAL_VIDEO_URI")
-            ?: if (intent.action == Intent.ACTION_VIEW) intent.data?.toString() else null
-        if (localVideoUri == null) {
-            // Make sure the server list (used for ordering/scoring) is loaded.
-            ServerManager.initialize(this)
-        }
+        // Make sure the server list (used for ordering/scoring) is loaded.
+        ServerManager.initialize(this)
+
         val tmdbId = intent.getIntExtra("TMDB_ID", -1)
         val contentType = intent.getStringExtra("CONTENT_TYPE") ?: "movie"
         val season = intent.getIntExtra("SEASON", 1)
@@ -305,7 +293,7 @@ class PlayerActivity : ComponentActivity() {
         // user tap).
         val isAutoPlay = intent.getBooleanExtra("IS_AUTOPLAY", false)
 
-        if (tmdbId == -1 && localVideoUri == null) {
+        if (tmdbId == -1) {
             Log.e(TAG, "Invalid TMDB ID")
             finish()
             return
@@ -314,7 +302,7 @@ class PlayerActivity : ComponentActivity() {
         // Capture metadata for the onDestroy progress flush. The poster/backdrop
         // are stored as TMDB-relative paths (strip the image base URL) so the
         // Continue Watching card can rebuild any size it needs.
-        progressTmdbId = if (localVideoUri == null) tmdbId else -1
+        progressTmdbId = tmdbId
         progressContentType = contentType
         progressSeason = season
         progressEpisode = episode
@@ -340,8 +328,7 @@ class PlayerActivity : ComponentActivity() {
                     posterUrl = posterUrl,
                     backdropUrl = backdropUrl,
                     resumePositionMs = resumePositionMs,
-                    isAutoPlayLaunch = isAutoPlay,
-                    localVideoUri = localVideoUri
+                    isAutoPlayLaunch = isAutoPlay
                 )
             }
         }
@@ -532,8 +519,7 @@ fun PlayerScreen(
     posterUrl: String? = null,
     backdropUrl: String? = null,
     resumePositionMs: Long = 0L,
-    isAutoPlayLaunch: Boolean = false,
-    localVideoUri: String? = null
+    isAutoPlayLaunch: Boolean = false
 ) {
     val localContext = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -625,9 +611,7 @@ fun PlayerScreen(
     // The user can choose a specific server ("Auto" = let ServerManager order).
     // Make sure the server list is loaded so the picker has options.
     LaunchedEffect(Unit) {
-        if (localVideoUri == null) {
-            ServerManager.initialize(localContext)
-        }
+        ServerManager.initialize(localContext)
     }
     val availableServers = remember { mutableStateOf<List<ServerConfig>>(emptyList()) }
     var selectedServerId by remember { mutableStateOf<String?>(null) }
@@ -658,17 +642,10 @@ fun PlayerScreen(
     // --------------------------------------------------------------- //
     // The loading screen is shown while this extraction runs. No ad gate
     // is needed — extraction starts immediately for every launch.
-    LaunchedEffect(tmdbId, contentType, currentSeason, currentEpisode, attempt, localVideoUri) {
+    LaunchedEffect(tmdbId, contentType, currentSeason, currentEpisode, attempt) {
         isLoading = true
         error = null
         infoMessage = null
-        if (localVideoUri != null) {
-            streamUrl = localVideoUri
-            streamHeaders = emptyMap()
-            deliveringServerName = null
-            isLoading = false
-            return@LaunchedEffect
-        }
         // Clear the "Next episode" label once the new episode starts resolving
         // so it doesn't linger after the new stream begins playing.
         if (attempt == 0) nextEpisodeLabel = null
@@ -1507,7 +1484,6 @@ fun PlayerScreen(
                 ExoPlayerView(
                     url = streamUrl!!,
                     headers = streamHeaders,
-                    isLocalVideo = localVideoUri != null,
                     providerName = deliveringServerName ?: "",
                     posterUrl = posterUrl,
                     backdropUrl = backdropUrl,
@@ -1599,12 +1575,6 @@ fun PlayerScreen(
                         }
                     },
                     onPlayerError = { isFatal ->
-                        if (localVideoUri != null) {
-                            streamUrl = null
-                            isLoading = false
-                            error = "This video could not be played. Its format or codec may not be supported."
-                            return@ExoPlayerView
-                        }
                         // ── Transient-error-aware ExoPlayer fallback ──
                         // ExoPlayer emits onPlayerError for BOTH fatal errors
                         // (dead/404/geo-blocked source) AND transient errors
@@ -1788,7 +1758,7 @@ fun PlayerScreen(
         // ── Server picker overlay — only while the video is PAUSED ── //
         // The stream selector must not clutter active playback; it only
         // appears when the user pauses the video (TV shows & movies alike).
-        if (isPaused && localVideoUri == null) {
+        if (isPaused) {
             ServerPickerOverlay(
                 servers = availableServers.value,
                 selectedServerId = selectedServerId,
@@ -2243,7 +2213,6 @@ private fun ErrorScreen(
 private fun ExoPlayerView(
     url: String,
     headers: Map<String, String>,
-    isLocalVideo: Boolean = false,
     // Name of the provider that delivered this stream (e.g. "Cinejoy-Lisbon").
     // Used ONLY by the Cinejoy dead-segment guard below, so that guard can be
     // scoped to Cinejoy without touching any other provider's behaviour.
@@ -2397,7 +2366,7 @@ private fun ExoPlayerView(
     // ignored and the stale (broken) source kept "playing" with a known
     // duration but no video, then errored and switched again.
     val mediaItem = remember(url) {
-        val mimeType = if (isLocalVideo) null else guessMimeType(url)
+        val mimeType = guessMimeType(url)
         if (mimeType != null) {
             MediaItem.Builder()
                 .setUri(Uri.parse(url))
@@ -2464,8 +2433,7 @@ private fun ExoPlayerView(
                     .setConnectTimeoutMs(4_000)
                     .setReadTimeoutMs(4_000)
 
-                val dataSourceFactory: DataSource.Factory =
-                    DefaultDataSource.Factory(ctx, httpFactory)
+                val dataSourceFactory: DataSource.Factory = httpFactory
 
                 val selector = DefaultTrackSelector(ctx).apply {
                     // Start in auto / adaptive mode — ExoPlayer picks the best
